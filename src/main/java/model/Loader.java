@@ -1,21 +1,15 @@
 package model;
 
+import lombok.Builder;
+import lombok.Getter;
+import lombok.Setter;
+
+@Getter
+@Builder
 public class Loader {
     private final String loadersName;
     private double rentalHours;
     private double pricePerHour;
-
-    public String getLoadersName() {
-        return loadersName;
-    }
-
-    public double getRentalHours() {
-        return rentalHours;
-    }
-
-    public double getPricePerHour() {
-        return pricePerHour;
-    }
 
     public double getTotalPrice(){
         return rentalHours*pricePerHour;

@@ -2,69 +2,107 @@ import exception.InvalidEmailException;
 import exception.InvalidVanException;
 import exception.VanServiceNotFoundException;
 import model.*;
+import net.datafaker.Faker;
 import service.ConsoleNotificationService;
 import service.NotificationService;
 import logistics.*;
+import service.impl.EmailNotification;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 public class Main {
     public static void main(String[] args) throws InvalidEmailException {
-        NotificationService notificationService = new ConsoleNotificationService();
-        VanLogistics VanLogistics = new VanLogistics(notificationService);
+        NotificationService emailService = new EmailNotification();
+        VanLogistics vanLogistics = new VanLogistics(emailService);
 
-        // --- Подготовка успешных данных ---
-        Loader loader1 = new Loader("Иван", 1, 100);
-        Loader loader2 = new Loader("Константин", 2, 200);
-        Loader loader3 = new Loader("Глеб", 3, 300);
+        // 1. Генерация 50 пользователей через Datafaker (со случайными Option и PromoCode)
+        generateTestUsers(vanLogistics, 50);
 
-        // Успешный заказ 1
-        VanService sub1 = new PersonalOrder("Константин Витальевич", 399.0);
-        sub1.addLoader(loader1);
-        sub1.addLoader(loader2);
+        // 2. Демонстрация аналитики через Stream API
+        System.out.println("=== АНАЛИТИКА STREAM API ===");
+        System.out.println("Всего записей в базе: " + vanLogistics.getDatabase().size());
+        System.out.println("Общая прогнозируемая выручка: " + vanLogistics.calculateTotalRevenue() + " руб.");
+        System.out.println("Количество заказов с размером грузовика BIG: " + vanLogistics.countByVan("BIG"));
 
-        // Успешный заказ 2
-        VanService sub2 = new CorporateOrder("ООО Тмыв", 2000.0, 0.15); // 15% скидка
-        sub2.addLoader(loader3);
-        sub2.addLoader(loader1);
+        // Поиск VIP-клиентов (чек > 1000 руб.)
+        List<VanService> vipClients = vanLogistics.findVipClients(1000.0);
+        System.out.println("VIP-клиентов (чек > 1000 руб.): " + vipClients.size());
+        vipClients.stream()
+                .limit(5) // Выводим первых 5 для наглядности
+                .forEach(serv -> System.out.printf("  * %s [%s] — %.2f руб. (опций: %d)%n",
+                        serv.getClientName(), serv.getVanType(), serv.calculateOrderPrice(), serv.getHiredLoaders().size()));
 
-        // Регистрация в базе
-        VanLogistics.registerVanService("const@mail.ru", sub1);
-        VanLogistics.registerVanService("corporate@tmiv.com", sub2);
+        // Группировка по тарифам
+        System.out.println("\nРаспределение по тарифам:");
+        Map<String, List<VanService>> grouped = vanLogistics.groupByPlan();
+        grouped.forEach((plan, subs) -> System.out.printf("  - Грузовик %s: %d чел.%n", plan, subs.size()));
 
-        System.out.println("=== Запуск демонстрации системы ===");
-
-        // Сценарий 1: Успех
-        System.out.println("\n--- Сценарий 1: Успешная оплата ---");
+        // 3. Демонстрация оплаты и обработки исключений (из ЛР №3 ч.1)
+        System.out.println("\n=== ПРОВЕРКА ОБРАБОТКИ ИСКЛЮЧЕНИЙ ===");
         try {
-            VanLogistics.processPaymentByEmail("const@mail.ru");
-            VanLogistics.processPaymentByEmail("corporate@tmiv.com");
+            // Берем первый попавшийся реальный email из сгенерированной базы и проводим оплату
+            String existingEmail = vanLogistics.getDatabase().keySet().iterator().next();
+            vanLogistics.processPaymentByEmail(existingEmail);
+
+            // Пытаемся оплатить несуществующий email (вызовет VanServiceNotFoundException)
+            vanLogistics.processPaymentByEmail("scam_user@sky.ru");
         } catch (VanServiceNotFoundException e) {
-            System.out.println("Этот текст на экран не выведется 67676767676767667678: " + e.getMessage());
+            System.out.println("[Перехвачено проверяемое исключение]: " + e.getMessage());
         }
 
-        // Сценарий 2: Проверяемое исключение (VanServiceNotFoundException)
-        System.out.println("\n--- Сценарий 2: Попытка оплаты несуществующего Email ---");
         try {
-            VanLogistics.processPaymentByEmail("GrigoryLeps@mail.com");
-        } catch (VanServiceNotFoundException e) {
-            System.err.println("[ПЕРЕХВАЧЕНО ИСКЛЮЧЕНИЕ]: " + e.getMessage());
-        }
-        System.out.println("-> Доказательство: Программа продолжила работу после обработки ошибки.");
-
-        // Сценарий 3: Непроверяемое исключение (InvalidVanServiceException)
-        System.out.println("\n--- Сценарий 3: Создание некорректного заказа (отрицательная цена) ---");
-        try {
-            VanService badOrd = new PersonalOrder("Кирил", -100.0);
+            // Пытаемся создать подписку с отрицательной ценой (вызовет InvalidVanServiceException)
+            new PersonalOrder("Тест Ошибки", -500.0, "SMALL");
         } catch (InvalidVanException e) {
-            System.err.println("[ПЕРЕХВАЧЕНО ИСКЛЮЧЕНИЕ]: " + e.getMessage());
+            System.out.println("[Перехвачено непроверяемое исключение]: " + e.getMessage());
         }
+    }
 
-        System.out.println("\n--- Сценарий 3.2: Создание некорректного заказа (пустое имя) ---");
-        try {
-            VanService badSub2 = new PersonalOrder("   ", 500.0);
-        } catch (InvalidVanException e) {
-            System.err.println("[ПЕРЕХВАЧЕНО ИСКЛЮЧЕНИЕ]: " + e.getMessage());
+    /**
+     * Метод-генератор тестовых пользователей с помощью библиотеки Datafaker.
+     */
+    private static void generateTestUsers(VanLogistics vanLogistics, int count) {
+        Faker faker = new Faker(new Locale("ru"));
+        String[] plans = {"SMALL", "AVERAGE", "BIG"};
+        String[] availableOptions = {"Арсен", "Кирилл", "Иван", "Дементий", "Константин"};
+
+        for (int i = 0; i < count; i++) {
+            // Добавляем индекс i в начало, чтобы гарантировать 100% уникальность ключей в HashMap
+            String email = i + "_" + faker.internet().emailAddress();
+            String name = faker.name().fullName();
+            String plan = plans[faker.random().nextInt(plans.length)];
+            double basePrice = faker.number().randomDouble(2, 200, 600);
+
+            VanService serv;
+            // Каждый 5-й клиент — корпоративный (демонстрация @SuperBuilder)
+            if (i % 5 == 0) {
+                serv = CorporateOrder.builder()
+                        .clientName(faker.company().name())
+                        .basePrice(basePrice)
+                        .vanType(plan)
+                        .build();
+            } else {
+                serv = PersonalOrder.builder()
+                        .clientName(name)
+                        .basePrice(basePrice)
+                        .vanType(plan)
+                        .build();
+
+                // Добавляем от 1 до 3 случайных опций (Option)
+                int optionsCount = faker.number().numberBetween(1, 4);
+                for (int j = 0; j < optionsCount; j++) {
+                    String optName = availableOptions[faker.random().nextInt(availableOptions.length)];
+                    double optPrice = faker.number().numberBetween(50, 150);
+                    serv.addLoader(Loader.builder()
+                            .loadersName(optName)
+                            .pricePerHour(optPrice)
+                            .build());
+                }
+            }
+
+            vanLogistics.registerVanService(email, serv);
         }
-
-        System.out.println("\n=== Демонстрация успешно завершена! Система стабильна. ===");
     }
 }

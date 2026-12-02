@@ -1,10 +1,16 @@
 package model;
 
+import lombok.Builder;
+import lombok.Getter;
+import lombok.experimental.SuperBuilder;
+
+@SuperBuilder
 public class CorporateOrder extends VanService{
+    @Getter
     private final double discountRate;
 
-    public CorporateOrder(String clientName, double basePrice, double discountRate) {
-        super(clientName, basePrice);
+    public CorporateOrder(String clientName, double basePrice, String vanType, double discountRate) {
+        super(clientName, basePrice, vanType);
         this.discountRate = discountRate;
     }
 
