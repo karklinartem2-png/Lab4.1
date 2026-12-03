@@ -1,8 +1,10 @@
+import exception.DuplicateClientException;
 import exception.InvalidEmailException;
 import exception.InvalidVanException;
 import exception.VanServiceNotFoundException;
 import model.*;
 import net.datafaker.Faker;
+import repository.OrderRepository;
 import service.ConsoleNotificationService;
 import service.NotificationService;
 import logistics.*;
@@ -13,96 +15,102 @@ import java.util.Locale;
 import java.util.Map;
 
 public class Main {
-    public static void main(String[] args) throws InvalidEmailException {
+    // Файловая база H2: данные сохранятся на диске после остановки программы
+    private static final String JDBC_URL = "jdbc:h2:./data/vanservice_db";
+    private static final String DB_USER = "sa";
+    private static final String DB_PASSWORD = "";
+
+    public static void main(String[] args) {
+
+
+        // 1. Инициализируем репозиторий и создаем таблицы
+        OrderRepository repository = new OrderRepository(JDBC_URL, DB_USER, DB_PASSWORD);
+        repository.initDatabase();
+
         NotificationService emailService = new EmailNotification();
-        VanLogistics vanLogistics = new VanLogistics(emailService);
+        VanLogistics vanLogistics = new VanLogistics(emailService, repository);
 
-        // 1. Генерация 50 пользователей через Datafaker (со случайными Option и PromoCode)
-        generateTestUsers(vanLogistics, 50);
+        // 2. ПЕРВЫЙ ЗАПУСК: Генерируем 30 пользователей в БД.
+        // ВТОРОЙ ЗАПУСК: Закомментируйте строчку ниже, чтобы доказать чтение из файла БД!
+        if (vanLogistics.getTotalOrdersCount() == 0) {
+            generateTestUsers(vanLogistics, 30);
+        } else {
+            System.out.println("[Система] Данные успешно загружены из существующего файла БД H2.");
+        }
 
-        // 2. Демонстрация аналитики через Stream API
-        System.out.println("=== АНАЛИТИКА STREAM API ===");
-        System.out.println("Всего записей в базе: " + vanLogistics.getDatabase().size());
+        // 3. Читаем аналитику из БД через Stream API
+        System.out.println("\n=== СТАТИСТИКА ИЗ БАЗЫ ДАННЫХ H2 ===");
+        System.out.println("Всего заказов в БД: " + vanLogistics.getTotalOrdersCount());
         System.out.println("Общая прогнозируемая выручка: " + vanLogistics.calculateTotalRevenue() + " руб.");
-        System.out.println("Количество заказов с размером грузовика BIG: " + vanLogistics.countByVan("BIG"));
+        System.out.println("Количество грузовиков типа BIG: " + vanLogistics.countByVan("BIG"));
 
-        // Поиск VIP-клиентов (чек > 1000 руб.)
         List<VanService> vipClients = vanLogistics.findVipClients(1000.0);
         System.out.println("VIP-клиентов (чек > 1000 руб.): " + vipClients.size());
         vipClients.stream()
-                .limit(5) // Выводим первых 5 для наглядности
-                .forEach(serv -> System.out.printf("  * %s [%s] — %.2f руб. (опций: %d)%n",
-                        serv.getClientName(), serv.getVanType(), serv.calculateOrderPrice(), serv.getHiredLoaders().size()));
+                .limit(5)
+                .forEach(ord -> System.out.printf("  * %s [%s] — %.2f руб. (грузчиков: %d)%n",
+                        ord.getClientName(), ord.getVanType(), ord.calculateOrderPrice(), ord.getHiredLoaders().size()));
 
-        // Группировка по тарифам
-        System.out.println("\nРаспределение по тарифам:");
-        Map<String, List<VanService>> grouped = vanLogistics.groupByPlan();
-        grouped.forEach((plan, subs) -> System.out.printf("  - Грузовик %s: %d чел.%n", plan, subs.size()));
-
-        // 3. Демонстрация оплаты и обработки исключений (из ЛР №3 ч.1)
-        System.out.println("\n=== ПРОВЕРКА ОБРАБОТКИ ИСКЛЮЧЕНИЙ ===");
+        // 4. Проверка обработки исключения при поиске в БД
+        System.out.println("\n=== ПРОВЕРКА ПОИСКА НЕСУЩЕСТВУЮЩЕГО КЛИЕНТА ===");
         try {
-            // Берем первый попавшийся реальный email из сгенерированной базы и проводим оплату
-            String existingEmail = vanLogistics.getDatabase().keySet().iterator().next();
-            vanLogistics.processPaymentByEmail(existingEmail);
-
-            // Пытаемся оплатить несуществующий email (вызовет VanServiceNotFoundException)
-            vanLogistics.processPaymentByEmail("scam_user@sky.ru");
+            vanLogistics.processPaymentByEmail("unknown_client@van.ru");
         } catch (VanServiceNotFoundException e) {
-            System.out.println("[Перехвачено проверяемое исключение]: " + e.getMessage());
+            System.out.println("[Перехвачено исключение]: " + e.getMessage());
         }
 
-        try {
-            // Пытаемся создать подписку с отрицательной ценой (вызовет InvalidVanServiceException)
-            new PersonalOrder("Тест Ошибки", -500.0, "SMALL");
-        } catch (InvalidVanException e) {
-            System.out.println("[Перехвачено непроверяемое исключение]: " + e.getMessage());
-        }
+        // 5. Вывод всех записей из базы данных для визуальной проверки
+        System.out.println("\n=== ПОЛНЫЙ СПИСОК ПОДПИСОК В БД H2 ===");
+        repository.findAll().forEach(System.out::println);
+
+
     }
 
-    /**
-     * Метод-генератор тестовых пользователей с помощью библиотеки Datafaker.
-     */
     private static void generateTestUsers(VanLogistics vanLogistics, int count) {
         Faker faker = new Faker(new Locale("ru"));
         String[] plans = {"SMALL", "AVERAGE", "BIG"};
-        String[] availableOptions = {"Арсен", "Кирилл", "Иван", "Дементий", "Константин"};
+        String[] availableOptions = {"Арсений", "Игнат", "Макар", "Моисей"};
 
         for (int i = 0; i < count; i++) {
-            // Добавляем индекс i в начало, чтобы гарантировать 100% уникальность ключей в HashMap
-            String email = i + "_" + faker.internet().emailAddress();
-            String name = faker.name().fullName();
+            String email = "user_" + i + "_" + faker.internet().emailAddress();
             String plan = plans[faker.random().nextInt(plans.length)];
             double basePrice = faker.number().randomDouble(2, 200, 600);
 
-            VanService serv;
-            // Каждый 5-й клиент — корпоративный (демонстрация @SuperBuilder)
+            VanService ord;
             if (i % 5 == 0) {
-                serv = CorporateOrder.builder()
+                ord = CorporateOrder.builder()
                         .clientName(faker.company().name())
                         .basePrice(basePrice)
                         .vanType(plan)
+                        .activeOrders(faker.number().numberBetween(2, 10))
                         .build();
             } else {
-                serv = PersonalOrder.builder()
-                        .clientName(name)
+                ord = PersonalOrder.builder()
+                        .clientName(faker.name().fullName())
                         .basePrice(basePrice)
                         .vanType(plan)
                         .build();
 
-                // Добавляем от 1 до 3 случайных опций (Option)
-                int optionsCount = faker.number().numberBetween(1, 4);
+                int optionsCount = faker.number().numberBetween(1, 3);
                 for (int j = 0; j < optionsCount; j++) {
-                    String optName = availableOptions[faker.random().nextInt(availableOptions.length)];
-                    double optPrice = faker.number().numberBetween(50, 150);
-                    serv.addLoader(Loader.builder()
-                            .loadersName(optName)
-                            .pricePerHour(optPrice)
-                            .build());
+                    ord.addLoader(new Loader(
+                            availableOptions[faker.random().nextInt(availableOptions.length)],
+                            faker.number().numberBetween(1, 10),
+                            faker.number().numberBetween(100,600)
+                    ));
                 }
             }
 
-            vanLogistics.registerVanService(email, serv);
+            try {
+                vanLogistics.registerVanService(email, ord);
+            }
+            catch (InvalidEmailException e){
+                System.out.println("[Перехвачено исключение]: " + e.getMessage());
+            }
+            catch (DuplicateClientException e){
+                System.out.println("[Перехвачено исключение]: " + e.getMessage());
+            }
         }
+        System.out.println("[Система] Сгенерировано и сохранено в БД клиентов: " + count);
     }
 }

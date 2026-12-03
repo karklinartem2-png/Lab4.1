@@ -8,10 +8,13 @@ import lombok.experimental.SuperBuilder;
 public class CorporateOrder extends VanService{
     @Getter
     private final double discountRate;
+    @Getter
+    private final int activeOrders;
 
-    public CorporateOrder(String clientName, double basePrice, String vanType, double discountRate) {
+    public CorporateOrder(String clientName, double basePrice, String vanType, double discountRate, int activeOrders) {
         super(clientName, basePrice, vanType);
         this.discountRate = discountRate;
+        this.activeOrders = Math.max(1, activeOrders);
     }
 
     @Override
@@ -20,6 +23,6 @@ public class CorporateOrder extends VanService{
         for (Loader loader : getHiredLoaders()) {
             totalPrice += loader.getTotalPrice();
         }
-        return totalPrice * (1 - discountRate);
+        return totalPrice * (1 - discountRate)*activeOrders;
     }
 }
